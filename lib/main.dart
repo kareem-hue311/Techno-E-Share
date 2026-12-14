@@ -46,7 +46,7 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
 
   HttpServer? _server;
   String? _serverUrl;
-  String? _apkFilePath;
+  String? _filePath;
   bool _isRunning = false;
 
   @override
@@ -60,9 +60,9 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
     setState(() {
       _ssidController.text = prefs.getString('ssid') ?? 'Techno-E';
       _passController.text = prefs.getString('pass') ?? '80000000';
-      final savedPath = prefs.getString('apk_path');
+      final savedPath = prefs.getString('file_path');
       if (savedPath != null && File(savedPath).existsSync()) {
-        _apkFilePath = savedPath;
+        _filePath = savedPath;
       }
     });
   }
@@ -71,34 +71,49 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('ssid', _ssidController.text.trim());
     await prefs.setString('pass', _passController.text.trim());
-    if (_apkFilePath != null) {
-      await prefs.setString('apk_path', _apkFilePath!);
+    if (_filePath != null) {
+      await prefs.setString('file_path', _filePath!);
     }
   }
 
-  Future<void> _pickApkFile() async {
+  // اختيار أي تطبيق APK أو أي ملف آخر
+  Future<void> _pickAnyFile() async {
     FilePickerResult? result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['apk'],
+      type: FileType.any,
     );
     if (result != null && result.files.single.path != null) {
       setState(() {
-        _apkFilePath = result.files.single.path!;
+        _filePath = result.files.single.path!;
       });
       await _saveSettings();
     }
   }
 
+  // البحث الدقيق عن عنوان IP نقطة الاتصال على جميع أجهزة سامسونج وشاومي
   Future<String> _getHotspotIp() async {
     try {
-      for (var interface in await NetworkInterface.list()) {
-        if (interface.name.contains('ap') ||
-            interface.name.contains('wlan') ||
-            interface.name.contains('swlan')) {
+      final interfaces = await NetworkInterface.list(
+        includeLoopback: false,
+        type: InternetAddressType.IPv4,
+      );
+
+      // 1. أولوية لواجهات نقطة الاتصال المعروفة (swlan في سامسونج، ap في شاومي)
+      for (var interface in interfaces) {
+        final name = interface.name.toLowerCase();
+        if (name.contains('swlan') || name.contains('ap') || name.contains('wlan')) {
           for (var addr in interface.addresses) {
-            if (addr.type == InternetAddressType.IPv4 && !addr.isLoopback) {
+            if (addr.address.startsWith('192.168.')) {
               return addr.address;
             }
+          }
+        }
+      }
+
+      // 2. خطة بديلة: أي عنوان محلي يبدأ بـ 192.168.
+      for (var interface in interfaces) {
+        for (var addr in interface.addresses) {
+          if (addr.address.startsWith('192.168.')) {
+            return addr.address;
           }
         }
       }
@@ -118,25 +133,30 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
 
     await _saveSettings();
 
+    final fileName = _filePath != null ? _filePath!.split('/').last : 'app.apk';
+
     var handler = const Pipeline().addHandler((Request request) async {
-      if (request.url.path == 'download.apk' && _apkFilePath != null) {
-        final file = File(_apkFilePath!);
+      if (request.url.path == 'download' && _filePath != null) {
+        final file = File(_filePath!);
         if (await file.exists()) {
           final length = await file.length();
+          final isApk = fileName.toLowerCase().endsWith('.apk');
           return Response.ok(
             file.openRead(),
             headers: {
-              'Content-Type': 'application/vnd.android.package-archive',
-              'Content-Disposition': 'attachment; filename="Techno-Fix.apk"',
+              'Content-Type': isApk
+                  ? 'application/vnd.android.package-archive'
+                  : 'application/octet-stream',
+              'Content-Disposition': 'attachment; filename="$fileName"',
               'Content-Length': length.toString(),
             },
           );
         }
       }
 
-      final downloadSection = _apkFilePath != null
-          ? '<a href="/download.apk" class="btn">⬇️ تحميل التطبيق الآن</a>'
-          : '<p class="warn">لم يتم تحديد ملف APK بعد من قبل المدير</p>';
+      final downloadSection = _filePath != null
+          ? '<a href="/download" class="btn">⬇️ تحميل ($fileName)</a>'
+          : '<p class="warn">لم يتم تحديد ملف بعد من قبل المدير</p>';
 
       return Response.ok(
         '''
@@ -145,13 +165,13 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
         <head>
           <meta charset="UTF-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0">
-          <title>Techno-E | تحميل التطبيق</title>
+          <title>Techno-E | مركز التحميل المحلي</title>
           <style>
             body { font-family: Tahoma, Arial, sans-serif; background: #0f172a; color: #f8fafc; text-align: center; padding: 40px 20px; margin: 0; }
             .card { background: #1e293b; border: 1px solid #334155; border-radius: 20px; padding: 32px 24px; max-width: 420px; margin: 20px auto; box-shadow: 0 12px 30px rgba(0,0,0,0.5); }
             h1 { color: #38bdf8; margin: 0 0 12px; font-size: 28px; }
             p { color: #cbd5e1; line-height: 1.7; font-size: 16px; }
-            .btn { display: inline-block; background: linear-gradient(135deg, #0284c7, #38bdf8); color: #fff; text-decoration: none; padding: 16px 28px; border-radius: 12px; font-weight: bold; margin-top: 24px; font-size: 18px; box-shadow: 0 4px 15px rgba(56, 189, 248, 0.4); }
+            .btn { display: inline-block; background: linear-gradient(135deg, #0284c7, #38bdf8); color: #fff; text-decoration: none; padding: 16px 24px; border-radius: 12px; font-weight: bold; margin-top: 24px; font-size: 17px; word-break: break-all; box-shadow: 0 4px 15px rgba(56, 189, 248, 0.4); }
             .warn { color: #fbbf24; font-weight: bold; }
           </style>
         </head>
@@ -211,7 +231,7 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    '1. بيانات نقطة الاتصال (فعّلها من إعدادات هاتفك بنفس البيانات):',
+                    '1. فعّل نقطة الاتصال (Hotspot) في هاتفك أولاً، ثم اضغط بدء البث:',
                     style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF38BDF8)),
                   ),
                   const SizedBox(height: 12),
@@ -242,12 +262,12 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
                 backgroundColor: const Color(0xFF1E293B),
                 foregroundColor: Colors.white,
               ),
-              onPressed: _pickApkFile,
-              icon: const Icon(Icons.android, color: Colors.greenAccent),
+              onPressed: _pickAnyFile,
+              icon: const Icon(Icons.folder_open, color: Colors.greenAccent),
               label: Text(
-                _apkFilePath == null
-                    ? '2. اختر ملف الـ APK المحفوظ بجهازك'
-                    : 'الملف المحدد: ${_apkFilePath!.split('/').last}',
+                _filePath == null
+                    ? '2. اختر أي تطبيق (APK) أو ملف للمشاركة'
+                    : 'الملف المحدد: ${_filePath!.split('/').last}',
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -269,13 +289,13 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
               const SizedBox(height: 24),
               _buildQrCard(
                 step: 'الخطوة الأولى للزبون',
-                title: 'امسح الكود للاتصال بالشبكة تلقائياً',
+                title: 'يمسح الكود للاتصال بالشبكة تلقائياً',
                 data: wifiQrData,
               ),
               const SizedBox(height: 16),
               _buildQrCard(
                 step: 'الخطوة الثانية للزبون',
-                title: 'امسح الكود لفتح صفحة التحميل فوراً',
+                title: 'يمسح الكود لفتح صفحة التحميل فوراً',
                 data: _serverUrl!,
                 footer: _serverUrl!,
               ),
