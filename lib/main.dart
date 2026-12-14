@@ -46,6 +46,7 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
 
   HttpServer? _server;
   String? _serverUrl;
+  List<String> _allLocalUrls = [];
   String? _filePath;
   bool _isRunning = false;
 
@@ -76,7 +77,6 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
     }
   }
 
-  // اختيار أي تطبيق APK أو أي ملف آخر
   Future<void> _pickAnyFile() async {
     FilePickerResult? result = await FilePicker.platform.pickFiles(
       type: FileType.any,
@@ -89,36 +89,43 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
     }
   }
 
-  // البحث الدقيق عن عنوان IP نقطة الاتصال على جميع أجهزة سامسونج وشاومي
-  Future<String> _getHotspotIp() async {
+  bool _isPrivateIp(String ip) {
+    return ip.startsWith('192.168.') ||
+        ip.startsWith('10.') ||
+        ip.startsWith('172.');
+  }
+
+  // جلب جميع عناوين IP المحلية للجهاز مع إعطاء الأولوية لواجهة الهوت سبوت (swlan / ap / wlan)
+  Future<List<String>> _getDeviceLocalIps() async {
+    List<String> priorityIps = [];
+    List<String> otherIps = [];
+
     try {
       final interfaces = await NetworkInterface.list(
         includeLoopback: false,
         type: InternetAddressType.IPv4,
       );
 
-      // 1. أولوية لواجهات نقطة الاتصال المعروفة (swlan في سامسونج، ap في شاومي)
       for (var interface in interfaces) {
         final name = interface.name.toLowerCase();
-        if (name.contains('swlan') || name.contains('ap') || name.contains('wlan')) {
-          for (var addr in interface.addresses) {
-            if (addr.address.startsWith('192.168.')) {
-              return addr.address;
+        for (var addr in interface.addresses) {
+          final ip = addr.address;
+          if (_isPrivateIp(ip)) {
+            if (name.contains('swlan') || name.contains('ap') || name.contains('wlan')) {
+              priorityIps.add(ip);
+            } else {
+              otherIps.add(ip);
             }
           }
         }
       }
-
-      // 2. خطة بديلة: أي عنوان محلي يبدأ بـ 192.168.
-      for (var interface in interfaces) {
-        for (var addr in interface.addresses) {
-          if (addr.address.startsWith('192.168.')) {
-            return addr.address;
-          }
-        }
-      }
     } catch (_) {}
-    return '192.168.43.1';
+
+    final combined = [...priorityIps, ...otherIps];
+    if (combined.isEmpty) {
+      combined.add('192.168.43.1');
+    }
+    return combined.toSet().toList();
   }
 
   Future<void> _toggleServer() async {
@@ -127,6 +134,7 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
       setState(() {
         _isRunning = false;
         _serverUrl = null;
+        _allLocalUrls = [];
       });
       return;
     }
@@ -189,11 +197,13 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
     });
 
     _server = await io.serve(handler, InternetAddress.anyIPv4, 8080);
-    final ip = await _getHotspotIp();
+    final ips = await _getDeviceLocalIps();
+    final urls = ips.map((ip) => 'http://$ip:${_server!.port}').toList();
 
     setState(() {
       _isRunning = true;
-      _serverUrl = 'http://$ip:${_server!.port}';
+      _allLocalUrls = urls;
+      _serverUrl = urls.first;
     });
   }
 
@@ -299,6 +309,35 @@ class _ShareServerScreenState extends State<ShareServerScreen> {
                 data: _serverUrl!,
                 footer: _serverUrl!,
               ),
+              if (_allLocalUrls.length > 1) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E293B),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    children: [
+                      const Text(
+                        'روابط الشبكة البديلة (اضغط للتبديل إذا لزم):',
+                        style: TextStyle(fontSize: 13, color: Colors.white70),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        children: _allLocalUrls.map((url) {
+                          return ChoiceChip(
+                            label: Text(url),
+                            selected: _serverUrl == url,
+                            onSelected: (_) => setState(() => _serverUrl = url),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
           ],
         ),
